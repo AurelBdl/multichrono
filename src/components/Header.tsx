@@ -1,8 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { SquareCheck, Plus, Play, Pause, Settings, Square, Copy, Hourglass, Clock, Download, Moon, Sun, Upload, CalendarClock, PictureInPicture, Goal, BriefcaseBusiness, Search, X, SlidersHorizontal, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { SquareCheck, Plus, Play, Pause, Settings, Square, Copy, Hourglass, Clock, Download, Moon, Sun, Upload, CalendarClock, PictureInPicture, Goal, BriefcaseBusiness, Search, X, SlidersHorizontal, ChevronDown, ChevronLeft, ChevronRight, Undo2, Redo2, Star, Palette } from 'lucide-react';
 import ConfirmDeleteButton from '../ui/ConfirmDeleteButton';
 import { CSSTransition } from 'react-transition-group';
 import ExportScriptModal from './ExportScriptModal';
+import type { TimerTemplate } from '../hooks/useTimerHistory';
+import TimerTotal from './TimerTotal';
+import type { Timer } from './SortableTimer';
 
 type TimerMissingMetadataFilter = 'all' | 'missing-affair-or-mission' | 'checked' | 'not-checked';
 
@@ -13,8 +16,18 @@ type TimerFilters = {
   missingMetadata: TimerMissingMetadataFilter;
 };
 
-interface HeaderProps {
-  timers: any[];
+interface FavoriteProps {
+  favorites: TimerTemplate[];
+  onAddFavorite: (favorite: TimerTemplate, chooseDate: boolean) => void;
+  onRemoveFavorite: (favorite: TimerTemplate) => void;
+}
+
+interface HeaderProps extends FavoriteProps {
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  timers: Timer[];
   filteredTimersCount: number;
   timerFilters: TimerFilters;
   isSimpleMode: boolean;
@@ -28,6 +41,8 @@ interface HeaderProps {
   showWidget: boolean;
   showGoals: boolean;
   showAffairsAndMissions: boolean;
+  useAffairColors?: boolean;
+  onToggleAffairColors: () => void;
   currentStickyDate?: string | null;
   onDeleteAll: () => void;
   onToggleAll: () => void;
@@ -39,7 +54,6 @@ interface HeaderProps {
   onToggleMilliseconds: () => void;
   onToggleDarkMode: () => void;
   onDownloadJSON: () => void;
-  getTotalTime: () => string;
   onImportJSON: (event: React.ChangeEvent<HTMLInputElement>) => void;
   onToggleByDate: () => void; // New method
   onToggleFilterBar: () => void;
@@ -50,105 +64,44 @@ interface HeaderProps {
 }
 
 interface AddTimerButtonProps {
+  grouped?: boolean;
+  favoriteName?: string;
   onAddTimer: () => void;
   onAddTimerWithDate: () => void;
 }
 
 const ADD_TIMER_HOLD_DURATION_MS = 500;
 
-function AddTimerButton({ onAddTimer, onAddTimerWithDate }: AddTimerButtonProps) {
-  const frameRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number | null>(null);
-  const isHoldingRef = useRef(false);
-  const hasCompletedHoldRef = useRef(false);
+function AddTimerButton({ grouped, favoriteName, onAddTimer, onAddTimerWithDate }: AddTimerButtonProps) {
   const progressBarRef = useRef<HTMLSpanElement>(null);
+  const holdRef = useRef<Animation | null>(null);
 
-  const clearFrame = () => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
+  const cancelHold = () => {
+    holdRef.current?.cancel();
+    holdRef.current = null;
   };
 
-  const setProgress = (percent: number) => {
-    if (!progressBarRef.current) {
-      return;
-    }
+  useEffect(() => cancelHold, []);
 
-    progressBarRef.current.style.width = `${percent}%`;
-    progressBarRef.current.style.opacity = percent > 0 ? '1' : '0';
-  };
-
-  const resetHold = () => {
-    isHoldingRef.current = false;
-    hasCompletedHoldRef.current = false;
-    startTimeRef.current = null;
-    clearFrame();
-    setProgress(0);
-  };
-
-  const completeHold = () => {
-    if (hasCompletedHoldRef.current) {
-      return;
-    }
-
-    hasCompletedHoldRef.current = true;
-    isHoldingRef.current = false;
-    startTimeRef.current = null;
-    clearFrame();
-    setProgress(100);
+  const completeHold = (animation: Animation) => {
+    if (holdRef.current !== animation) return;
+    holdRef.current = null;
     onAddTimerWithDate();
-
-    window.setTimeout(() => {
-      setProgress(0);
-      hasCompletedHoldRef.current = false;
-    }, 180);
+    // Keep the final frame visible while React opens the picker.
+    requestAnimationFrame(() => animation.cancel());
   };
 
   const startHold = () => {
-    if (isHoldingRef.current) {
-      return;
-    }
+    if (holdRef.current || !progressBarRef.current) return;
 
-    clearFrame();
-    isHoldingRef.current = true;
-    hasCompletedHoldRef.current = false;
-    startTimeRef.current = null;
-    setProgress(0);
-
-    const animate = (timestamp: number) => {
-      if (!isHoldingRef.current) {
-        return;
-      }
-
-      if (startTimeRef.current === null) {
-        startTimeRef.current = timestamp;
-      }
-
-      const elapsed = timestamp - startTimeRef.current;
-      const nextProgress = Math.min((elapsed / ADD_TIMER_HOLD_DURATION_MS) * 100, 100);
-      setProgress(nextProgress);
-
-      if (elapsed >= ADD_TIMER_HOLD_DURATION_MS) {
-        completeHold();
-        return;
-      }
-
-      frameRef.current = requestAnimationFrame(animate);
-    };
-
-    frameRef.current = requestAnimationFrame(animate);
+    // One animation drives both the visual progress and the long-press action.
+    const animation = progressBarRef.current.animate(
+      [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+      { duration: ADD_TIMER_HOLD_DURATION_MS, fill: 'forwards' }
+    );
+    holdRef.current = animation;
+    animation.onfinish = () => completeHold(animation);
   };
-
-  const cancelHold = () => {
-    if (!isHoldingRef.current || hasCompletedHoldRef.current) {
-      return;
-    }
-
-    resetHold();
-  };
-
-  useEffect(() => () => clearFrame(), []);
 
   return (
     <button
@@ -163,10 +116,14 @@ function AddTimerButton({ onAddTimer, onAddTimerWithDate }: AddTimerButtonProps)
         startHold();
       }}
       onPointerUp={() => {
-        if (isHoldingRef.current && !hasCompletedHoldRef.current) {
-          cancelHold();
-          onAddTimer();
+        const animation = holdRef.current;
+        if (!animation) return;
+        if (animation.playState === 'finished') {
+          completeHold(animation);
+          return;
         }
+        cancelHold();
+        onAddTimer();
       }}
       onPointerCancel={cancelHold}
       onPointerLeave={(event) => {
@@ -180,21 +137,86 @@ function AddTimerButton({ onAddTimer, onAddTimerWithDate }: AddTimerButtonProps)
         }
       }}
       onContextMenu={(event) => event.preventDefault()}
-      className="relative flex items-center gap-2 overflow-hidden rounded-lg bg-indigo-600 p-2 text-white transition-colors hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600"
-      title="Click to add a timer. Hold to choose a date."
-      aria-label="Add timer. Hold to choose a date."
+      className={favoriteName
+        ? 'relative flex min-w-0 flex-1 select-none items-center overflow-hidden rounded-md px-3 py-2 text-left'
+        : `relative flex items-center gap-2 overflow-hidden ${grouped ? 'rounded-l-lg' : 'rounded-lg'} bg-indigo-600 p-2 text-white transition-colors hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600`}
+      title={favoriteName ? `${favoriteName} · Hold to choose a date.` : 'Click to add a timer. Hold to choose a date.'}
+      aria-label={favoriteName || 'Add timer. Hold to choose a date.'}
     >
       <span
         ref={progressBarRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 rounded-[inherit] bg-indigo-400/70 transition-[width,opacity] duration-150 ease-out dark:bg-indigo-300/35"
-        style={{ width: '0%', opacity: 0 }}
+        className="pointer-events-none absolute inset-0 origin-left scale-x-0 rounded-[inherit] bg-indigo-400/70 dark:bg-indigo-300/35"
       />
-      <span className="relative z-10 flex items-center justify-center gap-2">
-        <Plus className="h-6 w-6" />
-        <span className="hidden sm:inline">Add Timer</span>
-      </span>
+      {favoriteName ? (
+        <span className="relative z-10 flex min-w-0 items-center gap-2">
+          <Plus size={16} className="shrink-0 text-indigo-500" />
+          <span className="truncate">{favoriteName}</span>
+        </span>
+      ) : (
+        <span className="relative z-10 flex items-center justify-center gap-2">
+          <Plus className="h-6 w-6" />
+          <span className="hidden whitespace-nowrap md:inline">Add Timer</span>
+        </span>
+      )}
     </button>
+  );
+}
+
+function FavoritesButton({ favorites, onAddFavorite, onRemoveFavorite }: FavoriteProps) {
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: Event) => {
+      if (!container.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  return (
+    <div ref={container} className="relative">
+      <button ref={trigger} type="button" aria-label="Favorite timers" title="Favorite timers"
+        aria-expanded={open} onClick={() => setOpen(value => !value)}
+        className="flex h-10 w-10 items-center justify-center rounded-lg border-white/30 bg-indigo-600 text-white transition-colors hover:bg-indigo-700 sm:rounded-l-none sm:border-l dark:bg-indigo-500 dark:hover:bg-indigo-600">
+        <Star size={18} fill="currentColor" />
+      </button>
+      {open && (
+        <div className="absolute right-0 z-50 mt-2 max-h-[60vh] w-64 max-w-[calc(100vw-5rem)] overflow-auto rounded-xl border border-gray-200 bg-white p-1 text-sm text-gray-700 shadow-xl dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200">
+          <div className="px-3 py-2 text-xs font-medium text-gray-500 dark:text-gray-400">Favorite timers</div>
+          {favorites.map(favorite => {
+            const name = favorite.name || 'Untitled timer';
+            return (
+              <div key={JSON.stringify(favorite)} className="flex items-center rounded-md hover:bg-gray-100 dark:hover:bg-gray-700">
+                <AddTimerButton
+                  favoriteName={name}
+                  onAddTimer={() => { onAddFavorite(favorite, false); setOpen(false); }}
+                  onAddTimerWithDate={() => { onAddFavorite(favorite, true); setOpen(false); }}
+                />
+                <button className="rounded-md p-2 text-gray-400 hover:text-red-500" title="Remove from favorites"
+                  aria-label={`Remove ${name} from favorites`} onClick={() => onRemoveFavorite(favorite)}>
+                  <X size={16} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -214,6 +236,8 @@ function SettingsDropdown({
   showWidget,
   showGoals,
   showAffairsAndMissions,
+  useAffairColors,
+  onToggleAffairColors,
   hideFilterBarToggle = false,
   onToggleSimpleMode,
   onToggleCheckingMode,
@@ -228,7 +252,7 @@ function SettingsDropdown({
   onToggleGoals,
   onToggleAffairsAndMissions,
 }: {
-  timers: any[];
+  timers: Timer[];
   onCopyScript: () => void;
   isOpen: boolean;
   onClose: () => void;
@@ -243,6 +267,8 @@ function SettingsDropdown({
   showWidget: boolean;
   showGoals: boolean;
   showAffairsAndMissions: boolean;
+  useAffairColors?: boolean;
+  onToggleAffairColors: () => void;
   hideFilterBarToggle?: boolean;
   onToggleSimpleMode: () => void;
   onToggleCheckingMode: () => void;
@@ -316,6 +342,16 @@ function SettingsDropdown({
           <BriefcaseBusiness className="w-4 h-4" />
           {showAffairsAndMissions ? 'Disable' : 'Enable'} Affairs and Missions
         </button>
+        {useAffairColors !== undefined && (
+          <button
+            type="button"
+            onClick={onToggleAffairColors}
+            className="w-full px-4 py-2 text-left text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+          >
+            <Palette className="w-4 h-4" />
+            {useAffairColors ? 'Disable' : 'Enable'} affair colors
+          </button>
+        )}
         <button
           onClick={() => onToggleSimpleMode()}
           className="w-full px-4 py-2 text-left text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
@@ -348,6 +384,11 @@ function SettingsDropdown({
               : 'Export as JSON'}
           </button>
         }
+        <label className="w-full px-4 py-2 text-left text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 cursor-pointer">
+          <Upload className="w-4 h-4" />
+          Import JSON
+          <input type="file" accept=".json" onChange={(args) => { onImportJSON(args); onClose() }} className="hidden" />
+        </label>
         {localStorage.getItem('showExportScriptOption') === 'true' && (
           <button
             onClick={() => { onCopyScript(); onClose(); }}
@@ -357,11 +398,6 @@ function SettingsDropdown({
             Copy script
           </button>
         )}
-        <label className="w-full px-4 py-2 text-left text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 cursor-pointer">
-          <Upload className="w-4 h-4" />
-          Import JSON
-          <input type="file" accept=".json" onChange={(args) => { onImportJSON(args); onClose() }} className="hidden" />
-        </label>
         <button
           onClick={() => { onToggleDarkMode(); onClose() }}
           className="w-full px-4 py-2 text-left text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
@@ -840,17 +876,25 @@ export default function Header({
   showWidget,
   showGoals,
   showAffairsAndMissions,
+  useAffairColors,
+  onToggleAffairColors,
   onDeleteAll,
   onToggleAll,
   onAddTimer,
   onAddTimerWithDate,
+  favorites,
+  onAddFavorite,
+  onRemoveFavorite,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onToggleSimpleMode,
   onToggleCheckingMode,
   onToggleDecimalTime,
   onToggleMilliseconds,
   onToggleDarkMode,
   onDownloadJSON,
-  getTotalTime,
   onImportJSON,
   onToggleByDate, // New method
   onToggleFilterBar,
@@ -933,13 +977,23 @@ export default function Header({
     <div data-sticky-header className="sticky top-0 z-50 backdrop-blur-sm bg-white/70 dark:bg-gray-900/70 border-b border-gray-200 dark:border-gray-800 px-4 sm:px-8 py-4">
       <div className="max-w-12xl mx-auto">
         <div className="flex flex-col sm:flex-row items-center justify-between">
-          <div className="w-full sm:w-auto flex items-center justify-between gap-3">
-            <div className="flex items-center justify-center">
+          <div className="w-full sm:w-auto flex items-center justify-between gap-1">
+            <div className="flex shrink-0 items-center justify-center">
               {timers.length > 0 &&
-                <h1 className="text-3xl sm:text-4xl text-gray-800 dark:text-white">{getTotalTime()}</h1>
+                <h1 className="text-2xl min-[380px]:text-3xl sm:text-4xl tabular-nums text-gray-800 dark:text-white"><TimerTotal timers={timers} /></h1>
               }
+              <div className="ml-1 flex sm:ml-3">
+                <button title="Undo" aria-label="Undo" disabled={!canUndo} onClick={onUndo}
+                  className="rounded-lg p-1.5 text-gray-600 enabled:hover:bg-gray-100 disabled:opacity-30 sm:p-2 dark:text-gray-300 dark:enabled:hover:bg-gray-800">
+                  <Undo2 size={19} />
+                </button>
+                <button title="Redo" aria-label="Redo" disabled={!canRedo} onClick={onRedo}
+                  className="rounded-lg p-1.5 text-gray-600 enabled:hover:bg-gray-100 disabled:opacity-30 sm:p-2 dark:text-gray-300 dark:enabled:hover:bg-gray-800">
+                  <Redo2 size={19} />
+                </button>
+              </div>
             </div>
-            <div className="sm:hidden flex items-center gap-2">
+            <div className="min-w-0 sm:hidden flex items-center gap-1">
               {showByDate && displayedDate && (
                 <div className="overflow-hidden h-7 flex items-center">
                   <span
@@ -955,6 +1009,7 @@ export default function Header({
                   </span>
                 </div>
               )}
+              {favorites.length > 0 && <FavoritesButton favorites={favorites} onAddFavorite={onAddFavorite} onRemoveFavorite={onRemoveFavorite} />}
               <div className="relative" ref={mobileSettingsRef}>
                 <button
                   onClick={() => setIsSettingsOpen(!isSettingsOpen)}
@@ -981,6 +1036,8 @@ export default function Header({
                 showWidget={showWidget}
                 showGoals={showGoals}
                 showAffairsAndMissions={showAffairsAndMissions}
+                useAffairColors={useAffairColors}
+                onToggleAffairColors={onToggleAffairColors}
                 hideFilterBarToggle
                 onToggleSimpleMode={onToggleSimpleMode}
                 onToggleCheckingMode={onToggleCheckingMode}
@@ -998,7 +1055,7 @@ export default function Header({
               </div>
             </div>
           </div>
-          <div className="w-full sm:w-auto justify-end items-center gap-4 hidden sm:flex">
+          <div className="min-w-0 w-full sm:w-auto justify-end items-center gap-2 lg:gap-4 hidden sm:flex">
             {showByDate && displayedDate && (
               <div className="overflow-hidden h-7 flex items-center">
                 <span
@@ -1020,6 +1077,7 @@ export default function Header({
             {timers.length > 0 && !isSimpleMode && (
               <button
                 onClick={onToggleAll}
+                aria-label={timers.some(timer => timer.isRunning) ? 'Pause All' : 'Start All'}
                 className={`flex items-center gap-2 ${timers.find(elem => elem.isRunning)
                   ? 'bg-red-600 hover:bg-red-700'
                   : 'bg-green-600 hover:bg-green-700'
@@ -1028,20 +1086,23 @@ export default function Header({
                 {timers.find(elem => elem.isRunning) ? (
                   <>
                     <Pause className="w-6 h-6" />
-                    <span className="hidden sm:inline">Pause All</span>
+                    <span className="hidden whitespace-nowrap md:inline">Pause All</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-6 h-6" />
-                    <span className="hidden sm:inline">Start All</span>
+                    <span className="hidden whitespace-nowrap md:inline">Start All</span>
                   </>
                 )}
               </button>
             )}
-            <AddTimerButton
-              onAddTimer={onAddTimer}
-              onAddTimerWithDate={onAddTimerWithDate}
-            />
+            <div className="flex shrink-0" role="group" aria-label="Add timers">
+              <AddTimerButton grouped={favorites.length > 0}
+                onAddTimer={onAddTimer}
+                onAddTimerWithDate={onAddTimerWithDate}
+              />
+              {favorites.length > 0 && <FavoritesButton favorites={favorites} onAddFavorite={onAddFavorite} onRemoveFavorite={onRemoveFavorite} />}
+            </div>
             <div className="hidden sm:block relative" ref={desktopSettingsRef}>
               <button
                 onClick={() => setIsSettingsOpen(!isSettingsOpen)}
@@ -1068,6 +1129,8 @@ export default function Header({
                 showWidget={showWidget}
                 showGoals={showGoals}
                 showAffairsAndMissions={showAffairsAndMissions}
+                useAffairColors={useAffairColors}
+                onToggleAffairColors={onToggleAffairColors}
                 onToggleSimpleMode={onToggleSimpleMode}
                 onToggleCheckingMode={onToggleCheckingMode}
                 onToggleDecimalTime={onToggleDecimalTime}

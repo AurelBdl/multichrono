@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, Pause, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Timer } from './SortableTimer';
+import TimerNameInput from './TimerNameInput';
 
 interface PipTimerWidgetProps {
   timers: Timer[];
@@ -118,11 +119,12 @@ export default function PipTimerWidget({ timers, onToggle, onNameChange, onHourC
       {/* Center content: name + time + controls */}
       <div className="flex-1 flex flex-col items-center justify-center min-h-0">
         {/* Timer name */}
-        <input
+        <TimerNameInput
+          key={timer.id}
           id={`pip-name-${timer.id}`}
           type="text"
-          value={timer.name}
-          onChange={(e) => onNameChange(timer.id, e.target.value)}
+          timer={timer}
+          onNameChange={onNameChange}
           onFocus={(e) => e.target.select()}
           onKeyDown={(e) => {
             if (e.key === 'Tab' && !e.shiftKey) {

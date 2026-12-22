@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Pause, RefreshCw, Trash2, GripVertical, Check, Goal, BriefcaseBusiness, Search, ChevronDown, X } from 'lucide-react';
 import { useSortable } from '@dnd-kit/sortable';
+import TimerNameInput from './TimerNameInput';
 import { CSS } from '@dnd-kit/utilities';
 
 export interface Timer {
@@ -22,6 +23,7 @@ export interface AffairOption {
   id: string | number;
   code: string | null;
   name: string;
+  color?: string | null;
 }
 
 export interface MissionOption {
@@ -48,6 +50,7 @@ export interface SortableTimerProps {
   showGoals: boolean;
   isCheckingMode: boolean;
   showAffairsAndMissions: boolean;
+  affairBackground?: string;
   affairsList: AffairOption[];
   missionsList: MissionOption[];
   onAffairChange: (id: string, affairId: string | number | null) => void;
@@ -843,6 +846,7 @@ function SortableTimer({
   showGoals,
   isCheckingMode,
   showAffairsAndMissions,
+  affairBackground,
   affairsList,
   missionsList,
   onAffairChange,
@@ -923,6 +927,7 @@ function SortableTimer({
   };
 
   const style = {
+    backgroundColor: affairBackground,
     transform: CSS.Transform.toString(transform),
     transition,
     opacity: isDragging ? 0.5 : 1,
@@ -1032,10 +1037,11 @@ function SortableTimer({
           >
             <GripVertical className="w-5 h-5 text-gray-400 dark:text-gray-500" />
           </div>
-          <input
+          <TimerNameInput
             id={`name-${timer.id}`}
             type="text"
-            value={timer.name}
+            timer={timer}
+            onNameChange={onNameChange}
             title={timer.name}
             autoFocus={shouldAutoFocusName}
             onFocus={(e) => {
@@ -1044,7 +1050,6 @@ function SortableTimer({
                 onNameFocusHandled?.();
               }
             }}
-            onChange={(e) => onNameChange(timer.id, e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Tab') {
                 e.preventDefault();
@@ -1370,6 +1375,7 @@ export default React.memo(SortableTimer, (prev, next) =>
   prev.showGoals === next.showGoals &&
   prev.isCheckingMode === next.isCheckingMode &&
   prev.showAffairsAndMissions === next.showAffairsAndMissions &&
+  prev.affairBackground === next.affairBackground &&
   prev.affairsList === next.affairsList &&
   prev.missionsList === next.missionsList &&
   prev.shouldAutoFocusName === next.shouldAutoFocusName

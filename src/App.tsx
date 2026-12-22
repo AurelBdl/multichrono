@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useImperativeHandle } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Pause, GripVertical, Plus, ArrowBigUpDash, Check, CalendarClock } from 'lucide-react';
 import useTrelloDrag from './hooks/useTrelloCard';
@@ -12,7 +12,6 @@ import {
   DragEndEvent,
   DragStartEvent,
   DragOverEvent,
-  DragCancelEvent,
   useDroppable,
   DragOverlay,
 } from '@dnd-kit/core';
@@ -25,6 +24,10 @@ import {
 import { FloatingButton, FloatingButtonItem } from './ui/FloatingButton';
 import ConfirmDeleteButton from './ui/ConfirmDeleteButton';
 import Header from './components/Header';
+import TimerTotal from './components/TimerTotal';
+import useTimerPersistence from './hooks/useTimerPersistence';
+import TimerContextMenu, { type MenuTarget } from './components/TimerContextMenu';
+import { isTimerTemplate, sameTemplate, timerTemplate, useTimerHistory, type TimerTemplate } from './hooks/useTimerHistory';
 import Footer from './components/Footer';
 import SortableTimer, { Timer, AffairOption, MissionOption } from './components/SortableTimer';
 import PipTimerWidget from './components/PipTimerWidget';
@@ -269,17 +272,19 @@ function AffairsAndMissionsModal({
 function DroppableDateGroup({ date, children }: { date: string; isActiveDrop: boolean; children: React.ReactNode }) {
   const { setNodeRef } = useDroppable({ id: `date-${date}` });
   return (
-    <div ref={setNodeRef} className={`mb-10 rounded-xl transition-all duration-150 `}>
+    <div ref={setNodeRef} data-day={date} className={`mb-10 rounded-xl transition-all duration-150 `}>
       {children}
     </div>
   );
 }
 
+interface AddTimerDateModalHandle {
+  open: (template?: TimerTemplate, date?: Date) => void;
+}
+
 interface AddTimerDateModalProps {
-  isOpen: boolean;
-  initialDate: Date;
-  onClose: () => void;
-  onConfirm: (date: Date) => void;
+  ref: React.Ref<AddTimerDateModalHandle>;
+  onConfirm: (date: Date, template?: TimerTemplate) => void;
 }
 
 const formatDateInputValue = (dateValue: Date) => {
@@ -289,35 +294,33 @@ const formatDateInputValue = (dateValue: Date) => {
   return `${year}-${month}-${day}`;
 };
 
+const getTimerDateKey = (timer: Timer) =>
+  formatDateInputValue(timer.creationDate ? new Date(timer.creationDate) : new Date());
+
 const parseDateInputValue = (dateValue: string) => {
   const [year, month, day] = dateValue.split('-').map(Number);
   return new Date(year, month - 1, day);
 };
 
-function AddTimerDateModal({
-  isOpen,
-  initialDate,
-  onClose,
-  onConfirm,
-}: AddTimerDateModalProps) {
-  const [selectedDate, setSelectedDate] = useState(formatDateInputValue(initialDate));
+function AddTimerDateModal({ ref, onConfirm }: AddTimerDateModalProps) {
+  const [request, setRequest] = useState<{ selectedDate: string; template?: TimerTemplate } | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setSelectedDate(formatDateInputValue(initialDate));
-    }
-  }, [initialDate, isOpen]);
+  // Opening the picker should not re-render the timer grid.
+  useImperativeHandle(ref, () => ({
+    open(template, date = new Date()) {
+      setRequest({ selectedDate: formatDateInputValue(date), template });
+    },
+  }), []);
 
-  if (!isOpen) {
-    return null;
-  }
+  if (!request) return null;
+  const { selectedDate, template } = request;
 
   const close = () => {
     const activeElement = document.activeElement;
     if (activeElement instanceof HTMLElement) {
       activeElement.blur();
     }
-    onClose();
+    setRequest(null);
   };
 
   const confirm = () => {
@@ -325,7 +328,7 @@ function AddTimerDateModal({
       return;
     }
 
-    onConfirm(parseDateInputValue(selectedDate));
+    onConfirm(parseDateInputValue(selectedDate), template);
     close();
   };
 
@@ -364,7 +367,7 @@ function AddTimerDateModal({
           <input
             type="date"
             value={selectedDate}
-            onChange={(event) => setSelectedDate(event.target.value)}
+            onChange={(event) => setRequest({ selectedDate: event.target.value, template })}
             autoFocus
             className="block w-full min-w-0 max-w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-base text-gray-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-gray-600 dark:bg-gray-700/60 dark:text-white"
           />
@@ -389,7 +392,10 @@ function App() {
   const supportsDocumentPictureInPicture =
     typeof getDocumentPictureInPicture()?.requestWindow === 'function';
 
-  const [timers, setTimers] = useState<Timer[]>(() => {
+  const {
+    timers, setTimers, favorites, toggleFavorite, markRendered, finishEditing,
+    undo, redo, canUndo, canRedo,
+  } = useTimerHistory(() => {
     const saved = localStorage.getItem('timers');
     if (!saved || saved.length == 0) {
       return [
@@ -422,7 +428,19 @@ function App() {
       }
       return normalizedTimer;
     });
-  });
+  }, () => parseStoredArray('favoriteTimers', isTimerTemplate).map(timerTemplate));
+
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [copied, setCopied] = useState<TimerTemplate | null>(null);
+  const dateModalRef = useRef<AddTimerDateModalHandle>(null);
+  const [dragPreview, setDragPreview] = useState<Timer[] | null>(null);
+  const visibleOrder = dragPreview ?? timers;
+  const menuTimer = menu?.timerId ? timers.find(t => t.id === menu.timerId) : undefined;
+  const menuTemplate = menuTimer && timerTemplate(menuTimer);
+
+  useEffect(() => {
+    localStorage.setItem('favoriteTimers', JSON.stringify(favorites));
+  }, [favorites]);
 
   const [showMilliseconds, setShowMilliseconds] = useState(() => {
     const saved = localStorage.getItem('showMilliseconds');
@@ -462,11 +480,25 @@ function App() {
   });
   const [showAffairsAndMissionsModal, setShowAffairsAndMissionsModal] = useState(false);
   const [affairsList, setAffairsList] = useState<AffairOption[]>(() => parseStoredArray('affairsList', isAffairOption));
+  const [useAffairColors, setUseAffairColors] = useState(() => localStorage.getItem('useAffairColors') === 'true');
+  const affairBackgrounds = useMemo(() => {
+    const backgrounds = new Map<string, string>();
+    if (useAffairColors) {
+      for (const { id, color } of affairsList) {
+        if (typeof color === 'string' && CSS.supports('color', color)) {
+          backgrounds.set(String(id), `color-mix(in srgb, ${color} 15%, transparent)`);
+        }
+      }
+    }
+    return backgrounds;
+  }, [affairsList, useAffairColors]);
+
+  const getAffairBackground = (timer: Timer) =>
+    timer.affairId == null || timer.affairId === '' ? undefined : affairBackgrounds.get(String(timer.affairId));
+
   const [missionsList, setMissionsList] = useState<MissionOption[]>(() => parseStoredArray('missionsList', isMissionOption));
   const [modalInitialAffairs, setModalInitialAffairs] = useState<AffairOption[]>([]);
   const [modalInitialMissions, setModalInitialMissions] = useState<MissionOption[]>([]);
-  const [showAddTimerDateModal, setShowAddTimerDateModal] = useState(false);
-  const [addTimerInitialDate, setAddTimerInitialDate] = useState(() => new Date());
   const [pendingNameFocusTimerId, setPendingNameFocusTimerId] = useState<string | null>(null);
   const [currentStickyDate, setCurrentStickyDate] = useState<string | null>(null);
   const [timerFilters, setTimerFilters] = useState<TimerFilters>({
@@ -480,13 +512,7 @@ function App() {
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const [activeDragTimer, setActiveDragTimer] = useState<Timer | null>(null);
   const [overDateKey, setOverDateKey] = useState<string | null>(null);
-  const originalTimersRef = useRef<Timer[]>([]);
-  const timersRef = useRef<Timer[]>(timers);
-
-  // Garder les références à jour
-  useEffect(() => {
-    timersRef.current = timers;
-  }, [timers]);
+  useTimerPersistence(timers);
 
   useEffect(() => {
     if (isDarkMode) {
@@ -509,6 +535,10 @@ function App() {
   useEffect(() => {
     localStorage.setItem('showGoals', JSON.stringify(showGoals));
   }, [showGoals]);
+
+  useEffect(() => {
+    localStorage.setItem('useAffairColors', JSON.stringify(useAffairColors));
+  }, [useAffairColors]);
 
   useEffect(() => {
     localStorage.setItem('showAffairsAndMissions', JSON.stringify(showAffairsAndMissions));
@@ -562,38 +592,6 @@ function App() {
     })
   );
 
-  // Tick every second to keep totals (header + date groups) up to date while a timer runs
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const hasRunning = timers.some(t => t.isRunning);
-    if (!hasRunning) return;
-    const id = setInterval(() => setTick(n => n + 1), 1000);
-    return () => clearInterval(id);
-  }, [timers.some(t => t.isRunning)]);
-
-  // Periodic localStorage save every 2s (captures live time for running timers)
-  useEffect(() => {
-    const save = () => {
-      const now = Date.now();
-      const snapshot = timersRef.current.map(t =>
-        t.isRunning && t.startTime
-          ? { ...t, time: t.time + (now - t.startTime), startTime: now }
-          : t
-      );
-      localStorage.setItem('timers', JSON.stringify(snapshot));
-    };
-    const id = setInterval(save, 2000);
-    window.addEventListener('beforeunload', save);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') save();
-    });
-    return () => {
-      clearInterval(id);
-      window.removeEventListener('beforeunload', save);
-      save();
-    };
-  }, []);
-
   useEffect(() => {
     localStorage.setItem('showMilliseconds', JSON.stringify(showMilliseconds));
   }, [showMilliseconds]);
@@ -614,79 +612,47 @@ function App() {
     localStorage.setItem('isDarkMode', JSON.stringify(isDarkMode));
   }, [isDarkMode]);
 
-  const setTimerIsRendered = (id: string) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, hasBeenRendered: true } : timer
-      );
-      return newTimers;
-    });
-  };
-
   const addTimer = ({
     name = 'Timer ' + (timers.length + 1),
     creationDate = new Date(),
-    insertFirstInDay = false
+    insertFirstInDay = false,
+    template,
+    anchorId,
+    position,
   }: {
     name?: string;
     creationDate?: Date;
     insertFirstInDay?: boolean;
+    template?: TimerTemplate;
+    anchorId?: string;
+    position?: 'before' | 'after';
   }) => {
-    const formatDateKey = (dateValue: Date) => {
-      const year = dateValue.getFullYear();
-      const month = (dateValue.getMonth() + 1).toString().padStart(2, '0');
-      const day = dateValue.getDate().toString().padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    };
-
     const newTimer: Timer = {
       id: crypto.randomUUID(),
-      name: name,
+      name,
+      ...template,
       time: 0,
       isRunning: false,
       startTime: null,
       isChecked: false,
       creationDate,
-      hasBeenRendered: false
+      hasBeenRendered: false,
     };
-    setPendingNameFocusTimerId(newTimer.id);
+    if (!template) setPendingNameFocusTimerId(newTimer.id);
     setTimers(prev => {
-      let newTimers = [...prev, newTimer];
-
-      if (insertFirstInDay) {
-        const targetDateKey = formatDateKey(creationDate);
-        const firstTimerIndexForDay = prev.findIndex((timer) => {
-          const timerDate = new Date(timer.creationDate ? timer.creationDate : new Date());
-          return formatDateKey(timerDate) === targetDateKey;
-        });
-
-        if (firstTimerIndexForDay !== -1) {
-          newTimers = [
-            ...prev.slice(0, firstTimerIndexForDay),
-            newTimer,
-            ...prev.slice(firstTimerIndexForDay)
-          ];
-        }
-      }
-
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
+      const anchor = anchorId ? prev.findIndex(t => t.id === anchorId) : -1;
+      const index = anchor >= 0 ? anchor + (position === 'after' ? 1 : 0)
+        : insertFirstInDay ? prev.findIndex(t => getTimerDateKey(t) === formatDateInputValue(creationDate)) : -1;
+      if (index < 0) return [...prev, newTimer];
+      return [...prev.slice(0, index), newTimer, ...prev.slice(index)];
     });
   };
 
   const addTimerRef = useRef(addTimer);
   useEffect(() => { addTimerRef.current = addTimer; });
 
-  const openAddTimerDateModal = () => {
-    setAddTimerInitialDate(new Date());
-    setShowAddTimerDateModal(true);
-  };
-
-  const handleAddTimerWithDate = (creationDate: Date) => {
-    addTimer({
-      name: 'Timer ' + (timers.length + 1),
-      creationDate,
-    });
+  const openAddTimerDateModal = (template?: TimerTemplate, date?: Date) => {
+    dateModalRef.current?.open(template, date);
   };
 
   const selectedTimerCount = timers.filter(timer => timer.isChecked).length;
@@ -705,19 +671,8 @@ function App() {
     });
 
     const deleteTimers = () => {
-      setTimers(prev => {
-        const newTimers = shouldDeleteSelectedOnly
-          ? prev.filter(timer => !timer.isChecked)
-          : [];
-
-        if (newTimers.length === 0) {
-          localStorage.removeItem('timers');
-        } else {
-          localStorage.setItem('timers', JSON.stringify(newTimers));
-        }
-
-        return newTimers;
-      });
+      const ids = new Set(timersToDelete.map(t => t.id));
+      setTimers(prev => prev.filter(timer => !ids.has(timer.id)));
     };
 
     if (hasAnimatedElement) {
@@ -730,66 +685,30 @@ function App() {
   const toggleTimer = (id: string) => {
     blurAllInputs();
     const now = Date.now();
-    const timer = timers.find(t => t.id === id);
-    if (isSimpleMode && timer && !timer.isRunning) {
-      setTimers(prev => {
-        const newTimers = prev.map(t =>
-          t.isRunning ? {
-            ...t,
-            isRunning: false,
-            time: t.time + (now - (t.startTime ?? now)),
-            startTime: null
-          } : t
-        );
-        localStorage.setItem('timers', JSON.stringify(newTimers));
-        return newTimers;
-      });
-    }
     setTimers(prev => {
-      const newTimers = prev.map(t =>
-        t.id === id ? {
+      const starting = prev.some(t => t.id === id && !t.isRunning);
+      return prev.map(t => {
+        if (t.id !== id && !(isSimpleMode && starting && t.isRunning)) return t;
+        return {
           ...t,
           isRunning: !t.isRunning,
-          startTime: !t.isRunning ? now : null,
-          time: t.isRunning ? t.time + (now - (t.startTime ?? now)) : t.time
-        } : t
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
+          startTime: t.isRunning ? null : now,
+          time: t.isRunning ? t.time + (now - (t.startTime ?? now)) : t.time,
+        };
+      });
     });
   };
 
   const resetTimer = (id: string) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? {
-          ...timer,
-          time: 0,
-          isRunning: false,
-          startTime: null
-        } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+    setTimers(prev => prev.map(timer =>
+      timer.id === id ? { ...timer, time: 0, isRunning: false, startTime: null } : timer
+    ));
   };
 
   const toggleTimerChecking = (id: string) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, isChecked: !timer.isChecked } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
-  };
-
-  const getTimerDateKey = (timer: Timer) => {
-    const timerDate = new Date(timer.creationDate ? timer.creationDate : new Date());
-    const year = timerDate.getFullYear();
-    const month = (timerDate.getMonth() + 1).toString().padStart(2, '0');
-    const day = timerDate.getDate().toString().padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    setTimers(prev => prev.map(timer =>
+      timer.id === id ? { ...timer, isChecked: !timer.isChecked } : timer
+    ));
   };
 
   const toggleDateChecking = (dateKey: string) => {
@@ -800,119 +719,51 @@ function App() {
       }
 
       const shouldCheckAll = !timersForDate.every(timer => timer.isChecked);
-      const newTimers = prev.map(timer =>
+      return prev.map(timer =>
         getTimerDateKey(timer) === dateKey ? { ...timer, isChecked: shouldCheckAll } : timer
       );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
     });
   };
 
   const deleteTimer = (id: string) => {
-    setTimers(prev => {
-      const newTimers = prev.filter(timer => timer.id !== id);
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+    setTimers(prev => prev.filter(timer => timer.id !== id));
   };
 
   const updateTimerName = (id: string, name: string) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, name } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+    setTimers(prev => prev.map(t => t.id === id ? { ...t, name } : t), id);
   };
 
-  const updateTimerHour = (id: string, hour: number, prevHour: number) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, time: timer.time - prevHour * 3600000 + hour * 3600000 } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
-  }
+  const adjustTime = (id: string, delta: number) => {
+    if (delta) setTimers(prev => prev.map(t => t.id === id ? { ...t, time: t.time + delta } : t));
+  };
 
-  const updateTimerMinute = (id: string, minute: number, prevMinute: number) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, time: timer.time - prevMinute * 60000 + minute * 60000 } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
-  }
+  const updateTimerHour = (id: string, hour: number, prevHour: number) => adjustTime(id, (hour - prevHour) * 3600000);
+  const updateTimerMinute = (id: string, minute: number, prevMinute: number) => adjustTime(id, (minute - prevMinute) * 60000);
+  const updateTimerSecond = (id: string, second: number, prevSecond: number) => adjustTime(id, (second - prevSecond) * 1000);
 
-  const updateTimerSecond = (id: string, second: number, prevSecond: number) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, time: timer.time - prevSecond * 1000 + second * 1000 } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
-  }
-
-  const updateTimerGoal = (id: string, goalMs: number | null) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, goalTime: goalMs } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+  const updateTimerGoal = (id: string, goalTime: number | null) => {
+    setTimers(prev => prev.map(t => t.id === id ? { ...t, goalTime } : t));
   };
 
   const updateTimerAffair = (id: string, affairId: string | number | null) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, affairId } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+    setTimers(prev => prev.map(t => t.id === id ? { ...t, affairId } : t));
   };
 
   const updateTimerMission = (id: string, missionId: string | number | null) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer =>
-        timer.id === id ? { ...timer, missionId } : timer
-      );
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
-  };
-
-  const updateTimerDate = (id: string, newDate: string) => {
-    setTimers(prev => {
-      const newTimers = prev.map(timer => {
-        if (timer.id !== id) return timer;
-        const [year, month, day] = newDate.split('-').map(Number);
-        const updatedDate = new Date(timer.creationDate || new Date());
-        updatedDate.setFullYear(year, month - 1, day);
-        return { ...timer, creationDate: updatedDate };
-      });
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
-    });
+    setTimers(prev => prev.map(t => t.id === id ? { ...t, missionId } : t));
   };
 
   const toggleAllTimers = () => {
     blurAllInputs();
     const now = Date.now();
-    const atLeastOneRunning = timers.some(t => t.isRunning);
     setTimers(prev => {
-      const newTimers = prev.map(t => ({
+      const atLeastOneRunning = prev.some(t => t.isRunning);
+      return prev.map(t => ({
         ...t,
         isRunning: !atLeastOneRunning,
         startTime: !atLeastOneRunning ? now : null,
         time: atLeastOneRunning && t.isRunning ? t.time + (now - (t.startTime ?? now)) : t.time
       }));
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
     });
   };
 
@@ -1040,7 +891,7 @@ function App() {
   const handleDragStart = (event: DragStartEvent) => {
     const timer = timers.find(t => t.id === event.active.id);
     setActiveDragTimer(timer ?? null);
-    originalTimersRef.current = timers;
+    setDragPreview(timers);
   };
 
   const handleDragOver = (event: DragOverEvent) => {
@@ -1064,7 +915,8 @@ function App() {
     // Ignorer les zones de date (géré dans dragEnd)
     if (overId.startsWith('date-')) return;
 
-    setTimers(prev => {
+    setDragPreview(prev => {
+      if (!prev) return prev;
       const grouped = groupTimersByDate(prev);
       const activeDate = Object.entries(grouped).find(([, dt]) => dt.some(t => t.id === activeId))?.[0];
       const overDate = Object.entries(grouped).find(([, dt]) => dt.some(t => t.id === overId))?.[0];
@@ -1091,66 +943,29 @@ function App() {
     });
   };
 
-  const handleDragCancel = (_event: DragCancelEvent) => {
+  const handleDragCancel = () => {
     setActiveDragTimer(null);
     setOverDateKey(null);
-    const original = originalTimersRef.current;
-    if (original.length > 0) {
-      setTimers(original);
-      localStorage.setItem('timers', JSON.stringify(original));
-      originalTimersRef.current = [];
-    }
+    setDragPreview(null);
   };
 
-  const handleDragEnd = (event: DragEndEvent) => {
-    setActiveDragTimer(null);
-    setOverDateKey(null);
-    originalTimersRef.current = [];
-    const { active, over } = event;
-
-    if (!over || active.id === over.id) {
-      // Pas de déplacement, juste sauvegarder l'état courant
-      setTimers(prev => { localStorage.setItem('timers', JSON.stringify(prev)); return prev; });
-      return;
-    }
-
-    const activeId = active.id as string;
-    const overId = over.id as string;
-
-    if (showByDate) {
-      // Dropped on a date zone (espace vide d'un groupe)
-      if (overId.startsWith('date-')) {
-        const targetDate = overId.replace('date-', '');
-        updateTimerDate(activeId, targetDate);
-        return;
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    handleDragCancel();
+    if (!over) return;
+    const target = String(over.id);
+    const date = showByDate && target.startsWith('date-') ? target.slice(5) : null;
+    const previewTimer = visibleOrder.find(t => t.id === active.id);
+    if (!previewTimer) return;
+    const newDay = date ?? getTimerDateKey(previewTimer);
+    const targetIndex = visibleOrder.findIndex(t => t.id === (date ? active.id : over.id));
+    setTimers(prev => {
+      const oldIndex = prev.findIndex(t => t.id === active.id);
+      if (oldIndex < 0) return prev;
+      const items = [...prev];
+      if (showByDate && getTimerDateKey(items[oldIndex]) !== newDay) {
+        items[oldIndex] = { ...items[oldIndex], creationDate: parseDateInputValue(newDay) };
       }
-
-      // Cross-group déjà géré dans onDragOver, same-group : réordonner
-      const grouped = groupTimersByDate(timers);
-      const activeDate = Object.entries(grouped).find(([, dt]) => dt.some(t => t.id === activeId))?.[0];
-      const overDate = Object.entries(grouped).find(([, dt]) => dt.some(t => t.id === overId))?.[0];
-
-      if (activeDate === overDate) {
-        setTimers(items => {
-          const oldIndex = items.findIndex(item => item.id === activeId);
-          const newIndex = items.findIndex(item => item.id === overId);
-          const newTimers = arrayMove(items, oldIndex, newIndex);
-          localStorage.setItem('timers', JSON.stringify(newTimers));
-          return newTimers;
-        });
-      } else {
-        // Cross-group déjà mis à jour dans onDragOver, juste sauvegarder
-        setTimers(prev => { localStorage.setItem('timers', JSON.stringify(prev)); return prev; });
-      }
-      return;
-    }
-
-    setTimers(items => {
-      const oldIndex = items.findIndex(item => item.id === activeId);
-      const newIndex = items.findIndex(item => item.id === overId);
-      const newTimers = arrayMove(items, oldIndex, newIndex);
-      localStorage.setItem('timers', JSON.stringify(newTimers));
-      return newTimers;
+      return targetIndex < 0 ? items : arrayMove(items, oldIndex, targetIndex);
     });
   };
 
@@ -1163,12 +978,6 @@ function App() {
     return { hours, minutes, seconds, milliseconds };
   };
 
-  const getTotalTime = () => {
-    const now = Date.now();
-    const totalms = timers.reduce((acc, timer) => acc + timer.time + (timer.isRunning && timer.startTime ? now - timer.startTime : 0), 0);
-    return formatTime(totalms).hours.toString().padStart(2, '0') + ':' + (formatTime(totalms).minutes % 60).toString().padStart(2, '0') + ':' + (formatTime(totalms).seconds % 60).toString().padStart(2, '0');
-  }
-
   const handlePaste = async () => {
     const text = await navigator.clipboard.readText();
     if (text.startsWith('https://trello.com/c/')) {
@@ -1180,8 +989,8 @@ function App() {
     }
   };
 
-  const extractTitleFromTrelloUrl = (url) => {
-    const lastPart = url.split('/').pop();
+  const extractTitleFromTrelloUrl = (url: string) => {
+    const lastPart = url.split('/').pop() ?? '';
     const encodedTitle = lastPart.split('-').slice(1).join('-');
     const decodedTitle = decodeURIComponent(encodedTitle);
     return decodedTitle.replace(/-/g, ' ');
@@ -1189,23 +998,16 @@ function App() {
 
   const handleContextMenu = (event: React.MouseEvent) => {
     const target = event.target as HTMLElement;
-    if (target.closest('.timer-container')) {
-      return;
-    }
+    if (event.defaultPrevented || isEditableElement(target) ||
+        target.closest('[data-sticky-header], .fixed.inset-0, [role="dialog"]')) return;
     event.preventDefault();
-    const menu = document.getElementById('context-menu');
-    if (menu) {
-      menu.style.top = `${event.clientY}px`;
-      menu.style.left = `${event.clientX}px`;
-      menu.style.display = 'block';
-    }
-  };
-
-  const handleClick = () => {
-    const menu = document.getElementById('context-menu');
-    if (menu) {
-      menu.style.display = 'none';
-    }
+    const card = target.closest<HTMLElement>('.timer-container');
+    setMenu({
+      x: event.clientX,
+      y: event.clientY,
+      timerId: card?.id.slice('timer-'.length),
+      date: target.closest<HTMLElement>('[data-day]')?.dataset.day,
+    });
   };
 
   useEffect(() => {
@@ -1220,11 +1022,9 @@ function App() {
     };
 
     document.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('click', handleClick);
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      document.removeEventListener('click', handleClick);
     };
   }, []);
 
@@ -1299,11 +1099,7 @@ function App() {
           missionId: typeof timer.missionId === 'string' || typeof timer.missionId === 'number' ? timer.missionId : null,
         };
       });
-      setTimers(prev => {
-        const newTimers = [...prev, ...importedTimers];
-        localStorage.setItem('timers', JSON.stringify(newTimers));
-        return newTimers;
-      });
+      setTimers(prev => [...prev, ...importedTimers]);
     } catch (error) {
       console.error('Failed to import JSON:', error);
     }
@@ -1322,20 +1118,8 @@ function App() {
   };
 
   const groupTimersByDate = (timers: Timer[]) => {
-    const formatDateKey = (dateValue: Date) => {
-      const year = dateValue.getFullYear();
-      const month = (dateValue.getMonth() + 1).toString().padStart(2, '0');
-      const day = dateValue.getDate().toString().padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    };
-
-    const parseDateKey = (dateKey: string) => {
-      const [year, month, day] = dateKey.split('-').map(Number);
-      return new Date(year, month - 1, day);
-    };
-
     const grouped = timers.reduce((groups, timer) => {
-      const date = formatDateKey(new Date(timer.creationDate ? timer.creationDate : new Date()));
+      const date = getTimerDateKey(timer);
       if (!groups[date]) {
         groups[date] = [];
       }
@@ -1344,23 +1128,17 @@ function App() {
     }, {} as Record<string, Timer[]>);
 
     return Object.keys(grouped)
-      .sort((a, b) => parseDateKey(b).getTime() - parseDateKey(a).getTime())
+      .sort((a, b) => b.localeCompare(a))
       .reduce((sortedGroups, date) => {
         sortedGroups[date] = grouped[date];
         return sortedGroups;
       }, {} as Record<string, Timer[]>);
   };
 
-  const getTotalTimeForDate = (timers: Timer[]) => {
-    const now = Date.now();
-    const totalms = timers.reduce((acc, timer) => acc + timer.time + (timer.isRunning && timer.startTime ? now - timer.startTime : 0), 0);
-    return formatTime(totalms).hours.toString().padStart(2, '0') + ':' + (formatTime(totalms).minutes % 60).toString().padStart(2, '0') + ':' + (formatTime(totalms).seconds % 60).toString().padStart(2, '0');
-  };
-
   const filteredTimers = useMemo(() => {
     const normalizedSearchTerm = normalizeTimerSearchText(timerFilters.searchTerm.trim());
 
-    return timers.filter(timer => {
+    return visibleOrder.filter(timer => {
       if (
         normalizedSearchTerm &&
         !normalizeTimerSearchText(timer.name).includes(normalizedSearchTerm)
@@ -1391,17 +1169,19 @@ function App() {
 
       return true;
     });
-  }, [timerFilters, timers]);
+  }, [timerFilters, visibleOrder]);
 
   const hasActiveTimerFilters =
     timerFilters.searchTerm.trim() !== '' ||
     timerFilters.dateFrom !== '' ||
     timerFilters.dateTo !== '' ||
     timerFilters.missingMetadata !== 'all';
-  const displayedTimers = showFilterBar ? filteredTimers : timers;
+  const displayedTimers = showFilterBar ? filteredTimers : visibleOrder;
 
   return (
-    <div className="min-h-screen flex flex-col bg-gray-100 dark:bg-gray-900" onContextMenu={handleContextMenu} onDragOver={handleNativeDragOver} onDrop={handleDrop}>
+    <div className="min-h-screen flex flex-col bg-gray-100 dark:bg-gray-900" onBlur={event => {
+      if (event.target.id?.includes('name-')) finishEditing();
+    }} onContextMenu={handleContextMenu} onDragOver={handleNativeDragOver} onDrop={handleDrop}>
       <FloatingButton
         triggerContent={
           <button className="flex items-center justify-center h-14 w-14 rounded-full bg-slate-300 dark:bg-slate-700 text-gray-600 dark:text-white/80 z-100">
@@ -1436,7 +1216,7 @@ function App() {
         )}
         <FloatingButtonItem key="addTimer">
           <button
-            onClick={openAddTimerDateModal}
+            onClick={() => openAddTimerDateModal()}
             className="flex items-center justify-center gap-2 bg-indigo-600 dark:bg-indigo-500 text-white p-2 h-14 w-14 rounded-full hover:bg-indigo-700 dark:hover:bg-indigo-600 transition-colors"
           >
             <Plus className="w-6 h-6" />
@@ -1452,11 +1232,37 @@ function App() {
         </FloatingButtonItem>
       ))} */}
       </FloatingButton>
-      <div id="context-menu" className="hidden fixed bg-white dark:bg-gray-800 shadow-md rounded-lg z-50">
-        <button onClick={handlePaste} className="block px-4 py-2 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">Paste</button>
-      </div>
+      {menu && (
+        <TimerContextMenu
+          target={menu}
+          template={menuTemplate}
+          copied={copied}
+          favorite={!!menuTemplate && favorites.some(f => sameTemplate(f, menuTemplate))}
+          onClose={() => setMenu(null)}
+          onCopy={setCopied}
+          onFavorite={toggleFavorite}
+          onPaste={position => copied && addTimer({
+            template: copied,
+            creationDate: menu.date ? parseDateInputValue(menu.date) : new Date(),
+            anchorId: menu.timerId,
+            position,
+            insertFirstInDay: !!menu.date,
+          })}
+          onChooseDate={() => openAddTimerDateModal(copied ?? undefined, menu.date ? parseDateInputValue(menu.date) : undefined)}
+          onPasteText={handlePaste}
+        />
+      )}
 
       <Header
+        favorites={favorites}
+        onAddFavorite={(template, chooseDate) => chooseDate
+          ? openAddTimerDateModal(template)
+          : addTimer({ template, insertFirstInDay: showByDate })}
+        onRemoveFavorite={toggleFavorite}
+        canUndo={canUndo && !activeDragTimer}
+        canRedo={canRedo && !activeDragTimer}
+        onUndo={undo}
+        onRedo={redo}
         timers={timers}
         isSimpleMode={isSimpleMode}
         isCheckingMode={isCheckingMode}
@@ -1477,7 +1283,6 @@ function App() {
         onToggleMilliseconds={() => setShowMilliseconds(prev => !prev)}
         onToggleDarkMode={() => setIsDarkMode(prev => !prev)}
         onDownloadJSON={downloadJSON}
-        getTotalTime={getTotalTime}
         onImportJSON={handleFileUpload}
         onToggleByDate={() => setShowByDate(prev => !prev)} // New method
         onToggleFilterBar={() => setShowFilterBar(prev => !prev)}
@@ -1485,6 +1290,8 @@ function App() {
         showGoals={showGoals}
         onToggleGoals={() => setShowGoals(prev => !prev)}
         showAffairsAndMissions={showAffairsAndMissions}
+        useAffairColors={affairsList.length > 0 ? useAffairColors : undefined}
+        onToggleAffairColors={() => setUseAffairColors(prev => !prev)}
         onToggleAffairsAndMissions={handleToggleAffairsAndMissions}
         currentStickyDate={currentStickyDate}
         timerFilters={timerFilters}
@@ -1501,10 +1308,8 @@ function App() {
       />
 
       <AddTimerDateModal
-        isOpen={showAddTimerDateModal}
-        initialDate={addTimerInitialDate}
-        onClose={() => setShowAddTimerDateModal(false)}
-        onConfirm={handleAddTimerWithDate}
+        ref={dateModalRef}
+        onConfirm={(creationDate, template) => addTimer({ creationDate, template })}
       />
 
       <div className="max-w-12xl mx-auto p-4 sm:p-8 flex-1 w-full">
@@ -1547,7 +1352,7 @@ function App() {
                         });
                       })()}
                     </h2>
-                    <h2 className={`text-lg ${isDayFullyChecked ? 'line-through opacity-70' : ''}`}>{getTotalTimeForDate(timers)}</h2>
+                    <h2 className={`text-lg ${isDayFullyChecked ? 'line-through opacity-70' : ''}`}><TimerTotal timers={timers} /></h2>
                     <button
                       onClick={() => {
                         const [year, month, day] = date.split('-').map(Number);
@@ -1573,7 +1378,7 @@ function App() {
                             isCheckingMode={isCheckingMode}
                             shouldAutoFocusName={pendingNameFocusTimerId === timer.id}
                             onNameFocusHandled={() => setPendingNameFocusTimerId(null)}
-                            onRender={() => setTimerIsRendered(timer.id)}
+                            onRender={() => markRendered(timer.id)}
                             timer={timer}
                             onToggle={toggleTimer}
                             onToggleChecking={toggleTimerChecking}
@@ -1591,6 +1396,7 @@ function App() {
                             showDecimalTime={showDecimalTime}
                             showGoals={showGoals}
                             showAffairsAndMissions={showAffairsAndMissions}
+                            affairBackground={getAffairBackground(timer)}
                             affairsList={affairsList}
                             missionsList={missionsList}
                           />
@@ -1613,7 +1419,7 @@ function App() {
                       isCheckingMode={isCheckingMode}
                       shouldAutoFocusName={pendingNameFocusTimerId === timer.id}
                       onNameFocusHandled={() => setPendingNameFocusTimerId(null)}
-                      onRender={() => setTimerIsRendered(timer.id)}
+                      onRender={() => markRendered(timer.id)}
                       timer={timer}
                       onToggle={toggleTimer}
                       onToggleChecking={toggleTimerChecking}
@@ -1631,6 +1437,7 @@ function App() {
                       showDecimalTime={showDecimalTime}
                       showGoals={showGoals}
                       showAffairsAndMissions={showAffairsAndMissions}
+                      affairBackground={getAffairBackground(timer)}
                       affairsList={affairsList}
                       missionsList={missionsList}
                     />
@@ -1641,7 +1448,8 @@ function App() {
           )}
           <DragOverlay>
             {activeDragTimer ? (
-              <div className="bg-white dark:bg-gray-800 items-center rounded-lg shadow-xl p-4 sm:p-6 opacity-90 rotate-2 cursor-grabbing">
+              <div style={{ backgroundColor: getAffairBackground(activeDragTimer) }}
+                className="bg-white dark:bg-gray-800 items-center rounded-lg shadow-xl p-4 sm:p-6 opacity-90 rotate-2 cursor-grabbing">
                 <div className="flex items-center gap-2 mb-10">
                   <GripVertical className="w-5 h-5 text-gray-400 dark:text-gray-500" />
                   <span className="flex-1 text-lg font-semibold dark:text-white truncate">{activeDragTimer.name}</span>

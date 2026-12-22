@@ -2,12 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, X } from 'lucide-react';
 import type { Timer } from './SortableTimer';
-import { buildReportingScript } from '../utils/exportReportingScript';
+import { buildReportingScript, getReportingDateRange } from '../utils/exportReportingScript';
 
 export default function ExportScriptModal({ timers, onClose }: { timers: Timer[]; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [{ dateFrom, dateTo }, setDateRange] = useState(() => getReportingDateRange(timers));
   const [error, setError] = useState('');
   const [script, setScript] = useState('');
   const [copied, setCopied] = useState(false);
@@ -81,7 +80,7 @@ export default function ExportScriptModal({ timers, onClose }: { timers: Timer[]
               value={dateFrom}
               max={dateTo || '9999-12-31'}
               disabled={isCopying}
-              onChange={(event) => { setDateFrom(event.target.value); resetResult(); }}
+              onChange={(event) => { setDateRange({ dateFrom: event.target.value, dateTo }); resetResult(); }}
               className="block w-full min-w-0 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-base outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-gray-600 dark:bg-gray-700/60"
             />
           </label>
@@ -94,7 +93,7 @@ export default function ExportScriptModal({ timers, onClose }: { timers: Timer[]
               min={dateFrom}
               max="9999-12-31"
               disabled={isCopying}
-              onChange={(event) => { setDateTo(event.target.value); resetResult(); }}
+              onChange={(event) => { setDateRange({ dateFrom, dateTo: event.target.value }); resetResult(); }}
               className="block w-full min-w-0 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-base outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-gray-600 dark:bg-gray-700/60"
             />
           </label>

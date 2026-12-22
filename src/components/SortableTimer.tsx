@@ -578,6 +578,7 @@ const VirtualSearchSelect = React.memo(function VirtualSearchSelect({
       <button
         type="button"
         ref={triggerButtonRef}
+        title={selectedOption?.label}
         onFocus={(event) => {
           if (justClosedRef.current) {
             justClosedRef.current = false;
@@ -674,6 +675,7 @@ const VirtualSearchSelect = React.memo(function VirtualSearchSelect({
                       <button
                         key={option.id}
                         type="button"
+                        title={option.label}
                         onMouseEnter={() => setHighlightedIndex(actualIndex)}
                         onClick={() => selectOption(option)}
                         className={`flex h-12 w-full items-center px-4 text-left text-sm transition-colors ${

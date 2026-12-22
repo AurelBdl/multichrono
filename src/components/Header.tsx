@@ -432,6 +432,7 @@ function MissingMetadataFilterSelect({
         }`}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
+        title={selectedOption.label}
       >
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium text-gray-800 dark:text-white">
@@ -464,6 +465,7 @@ function MissingMetadataFilterSelect({
                 }`}
                 role="option"
                 aria-selected={isSelected}
+                title={option.label}
               >
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-medium">{option.label}</span>

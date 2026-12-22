@@ -1,5 +1,33 @@
 import type { Timer } from '../components/SortableTimer';
 
+function getReportingDay(timer: Timer, now: number) {
+  const date = timer.creationDate ? new Date(timer.creationDate) : new Date(now);
+  if (!Number.isFinite(date.getTime())) return null;
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function getReportingHours(timer: Timer, now: number) {
+  const elapsed = timer.time + (timer.isRunning && timer.startTime !== null ? now - timer.startTime : 0);
+  return Math.round(elapsed / 3600000 * 100) / 100;
+}
+
+export function getReportingDateRange(timers: Timer[]) {
+  const now = Date.now();
+  let dateFrom = '';
+  let dateTo = '';
+
+  for (const timer of timers) {
+    const hours = getReportingHours(timer, now);
+    if (!Number.isFinite(hours) || hours <= 0) continue;
+    const day = getReportingDay(timer, now);
+    if (!day) continue;
+    if (!dateFrom || day < dateFrom) dateFrom = day;
+    if (!dateTo || day > dateTo) dateTo = day;
+  }
+
+  return { dateFrom, dateTo };
+}
+
 export function buildReportingScript(timers: Timer[], dateFrom: string, dateTo: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(dateTo) || dateFrom > dateTo) {
     throw new Error('Enter a valid date range.');
@@ -7,12 +35,10 @@ export function buildReportingScript(timers: Timer[], dateFrom: string, dateTo: 
 
   const now = Date.now();
   const rows = timers.flatMap(timer => {
-    const date = timer.creationDate ? new Date(timer.creationDate) : new Date(now);
-    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    if (day < dateFrom || day > dateTo || !Number.isFinite(date.getTime())) return [];
+    const day = getReportingDay(timer, now);
+    if (!day || day < dateFrom || day > dateTo) return [];
 
-    const elapsed = timer.time + (timer.isRunning && timer.startTime !== null ? now - timer.startTime : 0);
-    const hours = Math.round(elapsed / 3600000 * 100) / 100;
+    const hours = getReportingHours(timer, now);
     if (!Number.isFinite(hours)) throw new Error(`Invalid duration for “${timer.name}”.`);
     if (hours <= 0) return [];
 
